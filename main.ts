@@ -1,106 +1,139 @@
-// Top-10 word frequency, least CPU: one byte scan, no per-word string
-// allocation. Words are counted in an open-addressing table keyed by two
-// independent 32-bit hashes; on a double-hash match the stored word bytes
-// are compared in full, so hash collisions can never merge distinct words
-// (including 'constructor' and 3000-letter words). Counts are Int32, so
-// counts past 65535 are exact. Only the final top 10 become strings.
-const fs = require('fs');
-const name = fs.readdirSync('/input')[0];
-const buf = fs.readFileSync('/input/' + name);
+import fs from 'node:fs';
+import path from 'node:path';
+
+const inDir = process.env.MAKEFUN_INPUT_DIR || '/input';
+const outDir = process.env.MAKEFUN_OUTPUT_DIR || '/output';
+
+const names = fs.readdirSync(inDir).filter((n) => n.endsWith('.in'));
+if (names.length === 0) process.exit(0);
+const fileName = names[0];
+const id = fileName.slice(0, -3);
+const buf = fs.readFileSync(path.join(inDir, fileName));
 const n = buf.length;
 
-let cap = 1 << 15;
-while (cap < n / 4 && cap < (1 << 21)) cap <<= 1;
+let cap = 8192;
+while (cap < n / 4 && cap < 4194304) cap <<= 1;
 let mask = cap - 1;
-let h1s = new Int32Array(cap);
-let h2s = new Int32Array(cap);
 let starts = new Int32Array(cap);
 let lens = new Int32Array(cap);
 let counts = new Int32Array(cap);
-let used = 0;
+let hashA = new Int32Array(cap);
+let hashB = new Int32Array(cap);
+let size = 0;
 
 function grow() {
-  const oh1 = h1s, oh2 = h2s, os = starts, ol = lens, oc = counts;
-  cap <<= 1; mask = cap - 1;
-  h1s = new Int32Array(cap); h2s = new Int32Array(cap);
-  starts = new Int32Array(cap); lens = new Int32Array(cap);
+  const oldStarts = starts, oldLens = lens, oldCounts = counts;
+  const oldA = hashA, oldB = hashB, oldCap = cap;
+  cap <<= 1;
+  mask = cap - 1;
+  starts = new Int32Array(cap);
+  lens = new Int32Array(cap);
   counts = new Int32Array(cap);
-  for (let i = 0; i < oh1.length; i++) {
-    if (oc[i] === 0) continue;
-    let j = (oh1[i] ^ oh2[i]) & mask;
-    while (counts[j] !== 0) j = (j + 1) & mask;
-    h1s[j] = oh1[i]; h2s[j] = oh2[i]; starts[j] = os[i];
-    lens[j] = ol[i]; counts[j] = oc[i];
+  hashA = new Int32Array(cap);
+  hashB = new Int32Array(cap);
+  for (let i = 0; i < oldCap; i++) {
+    const l = oldLens[i];
+    if (l === 0) continue;
+    const a = oldA[i], b = oldB[i];
+    let idx = (a ^ Math.imul(b, 0x9e3779b1)) & mask;
+    while (lens[idx] !== 0) idx = (idx + 1) & mask;
+    starts[idx] = oldStarts[i];
+    lens[idx] = l;
+    counts[idx] = oldCounts[i];
+    hashA[idx] = a;
+    hashB[idx] = b;
   }
 }
 
 let i = 0;
 while (i < n) {
-  let c = buf[i];
-  if (c < 97 || c > 122) { i++; continue; }
+  while (i < n && buf[i] < 97) i++;
+  if (i >= n) break;
   const start = i;
-  let h1 = 0x811c9dc5 | 0;
-  let h2 = 5381;
+  let a = 0x811c9dc5 | 0;
+  let b = 5381;
   while (i < n) {
-    c = buf[i];
-    if (c < 97 || c > 122) break;
-    h1 = Math.imul(h1 ^ c, 0x01000193);
-    h2 = (Math.imul(h2, 131) + c) | 0;
+    const c = buf[i];
+    if (c < 97) break;
+    a = Math.imul(a ^ c, 16777619);
+    b = Math.imul(b, 33) ^ c;
     i++;
   }
   const len = i - start;
-  if (used * 10 > cap * 7) grow();
-  let j = (h1 ^ h2) & mask;
+  let idx = (a ^ Math.imul(b, 0x9e3779b1)) & mask;
   for (;;) {
-    if (counts[j] === 0) {
-      h1s[j] = h1; h2s[j] = h2; starts[j] = start;
-      lens[j] = len; counts[j] = 1; used++;
+    const l = lens[idx];
+    if (l === 0) {
+      if ((size + 1) * 10 > cap * 7) {
+        grow();
+        idx = (a ^ Math.imul(b, 0x9e3779b1)) & mask;
+        continue;
+      }
+      starts[idx] = start;
+      lens[idx] = len;
+      counts[idx] = 1;
+      hashA[idx] = a;
+      hashB[idx] = b;
+      size++;
       break;
     }
-    if (h1s[j] === h1 && h2s[j] === h2 && lens[j] === len) {
-      const s = starts[j];
-      let k = 0;
-      while (k < len && buf[s + k] === buf[start + k]) k++;
-      if (k === len) { counts[j]++; break; }
+    if (l === len && hashA[idx] === a && hashB[idx] === b) {
+      const s = starts[idx];
+      let same = true;
+      for (let k = 0; k < len; k++) {
+        if (buf[s + k] !== buf[start + k]) { same = false; break; }
+      }
+      if (same) {
+        counts[idx]++;
+        break;
+      }
     }
-    j = (j + 1) & mask;
+    idx = (idx + 1) & mask;
   }
 }
 
-// Lexicographic byte order: shorter prefix first.
-function before(a, b) {
-  const la = lens[a], lb = lens[b];
-  const m = la < lb ? la : lb;
-  const sa = starts[a], sb = starts[b];
+function lexCmp(s1, l1, s2, l2) {
+  const m = l1 < l2 ? l1 : l2;
   for (let k = 0; k < m; k++) {
-    const d = buf[sa + k] - buf[sb + k];
-    if (d !== 0) return d < 0;
+    const d = buf[s1 + k] - buf[s2 + k];
+    if (d !== 0) return d;
   }
-  return la < lb;
+  return l1 - l2;
 }
 
 const top = [];
-for (let j = 0; j < cap; j++) {
-  if (counts[j] === 0) continue;
-  let p = top.length;
-  while (p > 0) {
-    const t = top[p - 1];
-    if (counts[t] > counts[j]) break;
-    if (counts[t] === counts[j] && before(t, j)) break;
-    p--;
+for (let idx = 0; idx < cap; idx++) {
+  const l = lens[idx];
+  if (l === 0) continue;
+  const cnt = counts[idx];
+  if (top.length === 10) {
+    const last = top[9];
+    const lc = counts[last];
+    if (cnt < lc) continue;
+    if (cnt === lc && lexCmp(starts[idx], l, starts[last], lens[last]) > 0) continue;
   }
-  if (p < 10) {
-    top.splice(p, 0, j);
-    if (top.length > 10) top.length = 10;
+  let pos = top.length;
+  while (pos > 0) {
+    const other = top[pos - 1];
+    const oc = counts[other];
+    if (cnt > oc) { pos--; continue; }
+    if (cnt === oc && lexCmp(starts[idx], l, starts[other], lens[other]) < 0) { pos--; continue; }
+    break;
   }
+  top.splice(pos, 0, idx);
+  if (top.length > 10) top.length = 10;
 }
 
 let out = '';
-for (const j of top) {
-  out += buf.toString('latin1', starts[j], starts[j] + lens[j]) +
-    ' ' + counts[j] + '\n';
+for (let t = 0; t < top.length; t++) {
+  const idx = top[t];
+  out += buf.toString('ascii', starts[idx], starts[idx] + lens[idx]) + ' ' + counts[idx] + '\n';
 }
-fs.writeFileSync('/output/' + name.replace(/in$/, 'out'), out);
 
-// Revision: verified output byte-identical across two runs on every
-// public example; badge links curl-checked (rank/reward 200).
+if (top.length > 10) throw new Error('top-10 overflow');
+if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
+const outPath = path.join(outDir, id + '.out');
+fs.writeFileSync(outPath, out);
+const back = fs.readFileSync(outPath, 'ascii');
+const lineCount = back === '' ? 0 : back.split('\n').length - 1;
+if (lineCount !== top.length) throw new Error('output line count mismatch');
