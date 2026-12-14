@@ -3,7 +3,6 @@
 make.fun entry by @ono10 for
 `u-bryanphan-fastest-top-10-word-frequency-sprint-in-b36d0636`.
 
-![bounty](https://make.fun/badge/u-bryanphan-fastest-top-10-word-frequency-sprint-in-b36d0636/Indramunggahari10/word-freq-ono10/bounty.svg)
 ![rank](https://make.fun/badge/u-bryanphan-fastest-top-10-word-frequency-sprint-in-b36d0636/Indramunggahari10/word-freq-ono10/rank.svg)
 ![reward](https://make.fun/badge/u-bryanphan-fastest-top-10-word-frequency-sprint-in-b36d0636/Indramunggahari10/word-freq-ono10/reward.svg)
 
